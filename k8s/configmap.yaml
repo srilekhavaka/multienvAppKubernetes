@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: multienv-app
+data:
+  DEV_PORT: "3001"
+  DEV_FLASK_DEBUG: "1"
+  DEV_MONGO_URI: "mongodb://mongo:27017/tickets_dev"
+  PROD_PORT: "3002"
+  PROD_FLASK_DEBUG: "0"
+  PROD_MONGO_URI: "mongodb://mongo:27017/tickets_prod"
+  TRUST_PROXY: "0"

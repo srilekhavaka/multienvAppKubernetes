@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: multienv-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: multienv-frontend:latest
+          imagePullPolicy: IfNotPresent
+          stdin: true
+          tty: true
+          ports:
+            - containerPort: 3000
+          env:
+            - name: BROWSER
+              value: "none"
+            - name: CI
+              value: "true"
+            - name: PORT
+              value: "3000"
+            - name: REACT_APP_BACKEND_URL
+              value: "http://localhost:3001"
+            - name: REACT_APP_PROD_BACKEND_URL
+              value: "http://localhost:3002"
+            - name: DISABLE_ESLINT_PLUGIN
+              value: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: multienv-app
+spec:
+  selector:
+    app: frontend
+  ports:
+    - port: 3000
+      targetPort: 3000
+  type: LoadBalancer
+

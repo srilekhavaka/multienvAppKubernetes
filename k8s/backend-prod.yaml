@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-prod
+  namespace: multienv-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend-prod
+  template:
+    metadata:
+      labels:
+        app: backend-prod
+    spec:
+      containers:
+        - name: backend-prod
+          image: multienv-backend-prod:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3002
+          env:
+            - name: PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: backend-config
+                  key: PROD_PORT
+            - name: FLASK_DEBUG
+              valueFrom:
+                configMapKeyRef:
+                  name: backend-config
+                  key: PROD_FLASK_DEBUG
+            - name: MONGO_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: backend-config
+                  key: PROD_MONGO_URI
+            - name: TRUST_PROXY
+              valueFrom:
+                configMapKeyRef:
+                  name: backend-config
+                  key: TRUST_PROXY
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-prod
+  namespace: multienv-app
+spec:
+  selector:
+    app: backend-prod
+  ports:
+    - port: 3002
+      targetPort: 3002
+  type: LoadBalancer

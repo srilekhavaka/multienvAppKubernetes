@@ -1,0 +1,22 @@
+# Node / React
+node_modules/
+build/
+npm-debug.log*
+
+# Python / Flask
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Environment variables & secrets
+.env
+*.env.local
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
