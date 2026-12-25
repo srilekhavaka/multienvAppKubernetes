@@ -1,17 +1,23 @@
-# MultiEnv Ticket Management System — Local Kubernetes Deployment
+# MultiEnv Ticket Management System — Kubernetes & AWS EKS Deployment
 
-A containerized multi-environment **Ticket Management System** (`MultienvApp`) deployed on a local **Kubernetes** cluster via **Docker Desktop on Windows**. The stack separates `dev` and `prod` Python/Flask backends, a React frontend, and a MongoDB database inside an isolated `multienv-app` namespace.
-
----
+A multi-environment ticket management application built with **React**, **Python Flask** (Gunicorn for production), and **MongoDB**, containerized with Docker and deployed to **Kubernetes** (Docker Desktop locally and **Amazon EKS** in the cloud).
 
 ## Architecture Overview
 
-All workloads run inside the **`multienv-app`** Kubernetes namespace:
+- **Frontend (`frontend`)**: React UI running on container port `3000` (exposed via port `80` on AWS LoadBalancer), routing Dev and Prod requests independently via `REACT_APP_DEV_BACKEND_URL` and `REACT_APP_PROD_BACKEND_URL`.
+- **Dev Backend (`backend-dev`)**: Flask development server (`FLASK_DEBUG=1`) on port `3001` connected to `travelmemory_dev`.
+- **Prod Backend (`backend-prod`)**: Non-root Gunicorn production server (`FLASK_DEBUG=0`) on port `3002` connected to `travelmemory_prod`.
+- **Database (`mongo`)**: MongoDB (`mongo:7`) on port `27017` inside the `multienv-app` namespace.
 
-* **Frontend (`frontend`)**: React single-page application exposed on `localhost:3000` (via `NodePort` or `LoadBalancer`), routing ticket requests dynamically to either the `dev` or `prod` backend URL.
-* **Dev Backend (`backend-dev`)**: Python Flask API running in debug mode (`FLASK_DEBUG=1`) on port `3001`, connected to the `travelmemory_dev` database.
-* **Prod Backend (`backend-prod`)**: Python Flask API served via **Gunicorn** (`FLASK_DEBUG=0`) as a non-root user (`appuser`) on port `3002`, connected to the `travelmemory_prod` database.
-* **Database (`mongo`)**: MongoDB instance exposed internally via a Kubernetes `ClusterIP` Service at `mongodb://mongo:27017/`.
+## Environment Variables (`.env.example`)
+
+| Service | Variable | Description | Example / Placeholder |
+| :--- | :--- | :--- | :--- |
+| `frontend` | `REACT_APP_DEV_BACKEND_URL` | Dev API base URL | `http://<DEV_ELB_HOSTNAME>:3001` |
+| `frontend` | `REACT_APP_PROD_BACKEND_URL` | Prod API base URL | `http://<PROD_ELB_HOSTNAME>:3002` |
+| `frontend` | `DISABLE_ESLINT_PLUGIN` | Prevents ESLint plugin build conflicts | `true` |
+| `backend-dev` | `MONGO_URI` | Dev MongoDB connection string | `mongodb://mongo:27017/travelmemory_dev` |
+| `backend-prod` | `MONGO_URI` | Prod MongoDB connection string | `mongodb://mongo:27017/travelmemory_prod` |
 
 ---
 ## Project Structure
@@ -42,140 +48,120 @@ multienvAppKubernetes/
 ```
 
 
-## Prerequisites
-1. Docker Desktop for Windows installed and running with Kubernetes enabled:
-	• Open Docker Desktop -> Settings -> Kubernetes
-	• Check Enable Kubernetes and click Apply & Restart (wait until both the Docker and Kubernetes status indicators in the bottom-left corner turn green).
-2. kubectl CLI installed and connected to the docker-desktop context. Run these commands in PowerShell to verify your cluster, all nodes, and system pods before deploying:
 
+## Deployment Steps (Amazon ECR + Amazon EKS)
+
+
+Step 1: Build and Push linux/amd64 Images to Amazon ECR
+
+From your local project root (C:\multienvAppKubernetes), authenticate Docker with Amazon ECR, create the three private repositories, and build/push linux/amd64 images (required for standard t3.medium EKS worker nodes):
 powershell
-# Verify Docker engine is running
-docker version
+$REGION = "<AWS_REGION>"
+$ACCOUNT_ID = "<ACCOUNT_ID>"
+$REGISTRY = "${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 
-# Verify kubectl CLI is installed
-kubectl version --client
+# 1. Authenticate Docker to Amazon ECR
+aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
 
-# Check available contexts and switch to Docker Desktop
-kubectl config get-contexts
-kubectl config use-context docker-desktop
+# 2. Create private ECR repositories
+aws ecr create-repository --repository-name multienv-backend-dev --region $REGION
+aws ecr create-repository --repository-name multienv-backend-prod --region $REGION
+aws ecr create-repository --repository-name multienv-frontend --region $REGION
 
-# Verify cluster endpoints and all node details (status, roles, version, OS)
-kubectl cluster-info
-kubectl get nodes -o wide
+# 3. Build images for linux/amd64
+docker build --platform linux/amd64 -t "$REGISTRY/multienv-backend-dev:latest" -f backend/dev/Dockerfile ./backend/dev
+docker build --platform linux/amd64 -t "$REGISTRY/multienv-backend-prod:latest" -f backend/prod/Dockerfile ./backend/prod
+docker build --platform linux/amd64 -t "$REGISTRY/multienv-frontend:latest" -f frontend/Dockerfile ./frontend
 
-# Confirm all core Kubernetes system pods are running
-kubectl get pods -n kube-system
+# 4. Push images to ECR
+docker push "$REGISTRY/multienv-backend-dev:latest"
+docker push "$REGISTRY/multienv-backend-prod:latest"
+docker push "$REGISTRY/multienv-frontend:latest"
+Use code with caution.
 
-## Environment Configuration
-Real .env files are excluded from Git via .gitignore and .dockerignore. For local builds, copy .env.example to .env inside backend/dev/, backend/prod/, and frontend/. In Kubernetes, runtime environment variables are injected via k8s/configmap.yaml.
+Step 2: Provision the EKS Cluster in AWS CloudShell
 
-### Backend Development Environment (.env)
-```
-FLASK_APP=app.py
-FLASK_DEBUG=1
-PORT=3001
-MONGO_URI=mongodb://mongo:27017/tickets_dev
-TRUST_PROXY=0
-```
+Open AWS CloudShell in the AWS Management Console, install eksctl, and provision the cluster with two managed t3.medium worker nodes:
+bash
+# 1. Install eksctl in CloudShell
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+URL=$(printf "https://%s/%s/releases/latest/download/eksctl_%s_%s.tar.gz" "github.com" "eksctl-io/eksctl" "$(uname -s)" "$ARCH")
+curl -sL "$URL" | tar xz -C /tmp
+sudo mv /tmp/eksctl /usr/local/bin
+eksctl version
 
-### Backend Production Environment (.env)
-```
-FLASK_APP=app.py
-FLASK_DEBUG=0
-PORT=3002
-MONGO_URI=mongodb://mongo:27017/tickets_prod
-TRUST_PROXY=0
-```
+# 2. Create the EKS cluster (~15–20 minutes)
+eksctl create cluster \
+  --name multienv-cluster \
+  --region <AWS_REGION> \
+  --nodegroup-name multienv-nodes \
+  --node-type t3.medium \
+  --nodes 2 \
+  --nodes-min 1 \
+  --nodes-max 3 \
+  --managed
 
-### Frontend Environment (.env)
-```
-FLASK_APP=app.py
-PORT=3000
-REACT_APP_DEV_BACKEND_URL=http://backend-dev:3001
-REACT_APP_PROD_BACKEND_URL=http://backend-prod:3002
-DISABLE_ESLINT_PLUGIN=true
-BROWSER=none
-CI=true
-```
-(Note: Because React runs in the user's browser, REACT_APP_BACKEND_URL and REACT_APP_PROD_BACKEND_URL point to localhost rather than internal cluster DNS names like backend-dev.)
+# 3. Verify worker nodes are Ready
+kubectl get nodes
+Use code with caution.
 
-### Requirements
+Step 3: Deploy Database & Backends to Generate ELB Endpoints
 
-### Backend Development & Frontend (`requirements.txt`)
-```
-flask
-flask-cors
-python-dotenv
-pymongo
-requests
-```
+1. Update k8s/backend-dev.yaml, k8s/backend-prod.yaml, and k8s/frontend.yaml to reference your private ECR image URIs (imagePullPolicy: Always) and set all three Kubernetes Service types to LoadBalancer.
+2. Apply the namespace, ConfigMap, MongoDB, and both backend deployments first so AWS provisions their external LoadBalancer hostnames:
+bash
+kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml -f k8s/mongo.yaml -f k8s/backend-dev.yaml -f k8s/backend-prod.yaml
 
-### Backend Production (`requirements.txt`)
-```
-flask
-flask-cors
-python-dotenv
-pymongo
-requests
-gunicorn
-```
+# Wait until EXTERNAL-IP changes from <pending> to ...elb.amazonaws.com
+kubectl get svc -n multienv-app -w
+Use code with caution.
 
+Step 4: Wire Live Backend ELB URLs & Deploy Frontend
 
-### Step-by-Step Deployment Guide
+Capture the generated backend-dev and backend-prod LoadBalancer hostnames into k8s/configmap.yaml, apply the updated ConfigMap, and launch the React frontend:
+bash
+DEV_ELB=$(kubectl get svc backend-dev -n multienv-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+PROD_ELB=$(kubectl get svc backend-prod -n multienv-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 
+# Update k8s/configmap.yaml with:
+# REACT_APP_DEV_BACKEND_URL: "http://${DEV_ELB}:3001"
+# REACT_APP_PROD_BACKEND_URL: "http://${PROD_ELB}:3002"
 
-1. Build Local Docker Images
-
-From the C:\multienvAppKubernetes root directory, build the container images locally so Docker Desktop's Kubernetes node can use them (imagePullPolicy: IfNotPresent or Never):
-
-powershell
-docker build -t multienv-backend-dev:latest ./backend/dev
-docker build -t multienv-backend-prod:latest ./backend/prod
-docker build -t multienv-frontend:latest ./frontend
-
-
-2. Apply Kubernetes Manifests
-
-Create the namespace first, then apply the ConfigMap, database, backends, and frontend manifests:
-powershell
-kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/configmap.yaml
-kubectl apply -f k8s/mongo.yaml
-kubectl apply -f k8s/backend-dev.yaml
-kubectl apply -f k8s/backend-prod.yaml
-kubectl apply -f k8s/frontend.yaml
-
-
-3. Verify Pods & Services
-
-Confirm all pods reach Running status and inspect the exposed service ports:
-powershell
-kubectl get all -n multienv-app
-
-
-4. Access the Application
-
-• Frontend UI: http://localhost:3000
-• Dev Backend API: http://localhost:3001/api/tickets
-• Prod Backend API: http://localhost:3002/api/tickets
-(If services use ClusterIP, forward ports locally with kubectl port-forward -n multienv-app svc/frontend 3000:3000.)
-
+kubectl apply -f k8s/configmap.yaml -f k8s/frontend.yaml
+kubectl get pods,svc -n multienv-app
+Use code with caution.
+Open http://<FRONTEND_ELB_HOSTNAME> in your browser to create and verify tickets independently across both Dev and Prod environments.
 
 Issues Encountered & Resolutions
 
-1. React Frontend Pod Exiting Immediately (CrashLoopBackOff)
-	• Cause: react-scripts start exits immediately in Kubernetes pods when no interactive TTY is attached.
-	• Fix: Added stdin: true and tty: true to the container spec in k8s/frontend.yaml, and set BROWSER: "none" and CI: "true" in k8s/configmap.yaml.
-2. YAML Manifest Indentation & Parsing Errors
-	• Cause: Misaligned envFrom, ports, and selector blocks caused kubectl apply validation failures.
-	• Fix: Standardized 2-space indentation across all files in k8s/ and validated resources against the multienv-app namespace.
-3. Separate Dev & Prod API Routing
-	• Cause: Switching environments in the UI initially pointed both modes to a single backend URL.
-	• Fix: Updated Ticket.js to read REACT_APP_BACKEND_URL for dev and REACT_APP_PROD_BACKEND_URL for prod, backed by separate Kubernetes Deployments and Services (backend-dev on 3001, backend-prod on 3002).
+1. Windows Application Control Blocked eksctl.exe:
+	• Issue: Local execution of eksctl in Windows PowerShell was blocked by Windows Application Control policy.
+	• Resolution: Installed and executed eksctl inside AWS CloudShell (Amazon Linux) in the browser to create, manage, and delete the EKS cluster cleanly.
+2. PowerShell Variable Parsing Error on ECR Registry URL (no such host):
+	• Issue: Writing $ACCOUNT_ID.dkr.ecr.$amazonaws.com in PowerShell caused $REGION. to be parsed as an empty object property, breaking docker login.
+	• Resolution: Wrapped variables in curly braces (${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com) and verified the complete string before authenticating.
+3. ARM64 Laptop vs. x86_64 EKS Worker Node Architecture Mismatch:
+	• Issue: Building Docker images natively on an ARM64 Windows laptop causes exec format error / manifest mismatches on standard t3.medium (linux/amd64) EKS nodes.
+	• Resolution: Cross-compiled all three images using --platform linux/amd64 with explicit Dockerfile paths (backend/dev/Dockerfile, backend/prod/Dockerfile, and frontend/Dockerfile).
+4. React Frontend Container Exiting Immediately in Kubernetes:
+	• Issue: The React container (npm start) exited immediately when scheduled in Kubernetes without an attached terminal.
+	• Resolution: Added stdin: true, tty: true, BROWSER: "none", and CI: "true" to the frontend Deployment spec.
+5. Database Isolation Between dev and prod Environments:
+	• Issue: Sharing a single MONGO_URI in ConfigMap caused dev and prod backends to read and write to the same MongoDB database.
+	• Resolution: Split database settings into MONGO_URI_DEV (travelmemory_dev) and MONGO_URI_PROD (travelmemory_prod) in ConfigMap and mapped each key via configMapKeyRef to MONGO_URI in its respective Deployment.
+6. Frontend Dev Tickets Not Appearing (REACT_APP_DEV_BACKEND_URL Mismatch):
+	• Issue: Tickets.js read process.env.REACT_APP_DEV_BACKEND_URL, whereas the initial Kubernetes ConfigMap defined REACT_APP_BACKEND_URL, causing Dev API calls to fall back to http://localhost:3001.
+	• Resolution: Updated configmap.yaml with REACT_APP_DEV_BACKEND_URL pointing to the live backend-dev LoadBalancer URL (:3001) and ran kubectl rollout restart deployment/frontend -n multienv-app.
+7. Browsers Auto-Upgrading LoadBalancer Links to https://:
+	• Issue: Opening Classic Load Balancer hostnames directly in mobile browsers timed out because browsers defaulted to https:// on an HTTP-only ELB without SSL.
+	• Resolution: Explicitly accessed endpoints using http:// with their target ports (:3001/api/tickets, :3002/api/tickets, and :80 for frontend).
 
+Teardown & Cleanup
 
-Cleanup
+Delete the Kubernetes manifests first so AWS removes all three Classic Load Balancers cleanly before tearing down the EKS cluster and VPC:
+bash
+# 1. Remove Kubernetes services and deployments (deletes AWS LoadBalancers)
+kubectl delete -f k8s/
 
-To remove all deployed Kubernetes resources while keeping Docker Desktop running:
-powershell
-kubectl delete namespace multienv-app
+# 2. Delete the EKS cluster, node group, and VPC (~10 minutes)
+eksctl delete cluster --name multienv-cluster --region <AWS_REGION>

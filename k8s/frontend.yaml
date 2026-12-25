@@ -15,8 +15,8 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: multienv-frontend:latest
-          imagePullPolicy: IfNotPresent
+          image: <ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com
+          imagePullPolicy: Always
           stdin: true
           tty: true
           ports:
@@ -26,14 +26,9 @@ spec:
               value: "none"
             - name: CI
               value: "true"
-            - name: PORT
-              value: "3000"
-            - name: REACT_APP_BACKEND_URL
-              value: "http://localhost:3001"
-            - name: REACT_APP_PROD_BACKEND_URL
-              value: "http://localhost:3002"
-            - name: DISABLE_ESLINT_PLUGIN
-              value: "true"
+          envFrom:
+            - configMapRef:
+                name: multienv-config
 ---
 apiVersion: v1
 kind: Service

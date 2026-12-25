@@ -15,8 +15,8 @@ spec:
     spec:
       containers:
         - name: backend-prod
-          image: multienv-backend-prod:latest
-          imagePullPolicy: IfNotPresent
+          image: <ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com
+          imagePullPolicy: Always
           ports:
             - containerPort: 3002
           env:
